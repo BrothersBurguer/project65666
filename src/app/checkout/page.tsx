@@ -30,6 +30,7 @@ type PixData = {
   qrcode_base64?: string;
   txid?: string;
   transaction_id?: string;
+  identifier?: string;
   copiaecola?: string;
   pix_code?: string;
   brcode?: string;
@@ -148,17 +149,26 @@ export default function CheckoutPage() {
     cpf.replace(/\D/g, "").length === 11;
 
   // Poll payment status
-  const checkPaymentStatus = useCallback(async (txid: string) => {
+  const checkPaymentStatus = useCallback(async (txid: string, clientIdentifier?: string): Promise<boolean> => {
     try {
-      const res = await fetch(`/api/pix/status?txid=${txid}`);
+      const params = new URLSearchParams();
+      if (txid) params.set("txid", txid);
+      if (clientIdentifier) params.set("clientIdentifier", clientIdentifier);
+      const res = await fetch(`/api/pix/status?${params.toString()}`);
       const data = await res.json();
       const status = data?.status?.toLowerCase?.() || data?.transaction?.status?.toLowerCase?.() || "";
-      if (status === "paid" || status === "completed" || status === "approved" || status === "confirmed" || status === "complete") {
+      if (status === "completed" || status === "paid" || status === "approved" || status === "confirmed" || status === "complete" || Boolean(data?.payedAt)) {
         if (pollingRef.current) clearInterval(pollingRef.current);
         clearCart();
         setStep("confirmed");
+        return true;
+      }
+      if (status === "failed" || status === "expired") {
+        if (pollingRef.current) clearInterval(pollingRef.current);
+        setPollingMsg(status === "expired" ? "O QR Code PIX expirou. Gere um novo pedido." : "Pagamento não aprovado. Tente novamente.");
       }
     } catch { /* ignore */ }
+    return false;
   }, [clearCart]);
 
   // Cleanup polling on unmount
@@ -207,9 +217,10 @@ export default function CheckoutPage() {
 
       // Start polling for payment status
       const txid = data.txid || data.transaction_id || data.id;
-      if (txid) {
+      const clientIdentifier = data.identifier;
+      if (txid || clientIdentifier) {
         setPollingMsg("Aguardando pagamento...");
-        pollingRef.current = setInterval(() => checkPaymentStatus(txid), 5000);
+        pollingRef.current = setInterval(() => checkPaymentStatus(txid, clientIdentifier), 10000);
       }
     } catch {
       setPixError("Erro de conexão. Tente novamente.");
@@ -228,11 +239,12 @@ export default function CheckoutPage() {
   };
 
   const handleCheckManual = async () => {
-    const txid = pixData?.txid || pixData?.transaction_id;
-    if (!txid) return;
+    const txid = pixData?.txid || pixData?.transaction_id || "";
+    const clientIdentifier = pixData?.identifier;
+    if (!txid && !clientIdentifier) return;
     setPollingMsg("Verificando pagamento...");
-    await checkPaymentStatus(txid as string);
-    if (step !== "confirmed") {
+    const isPaid = await checkPaymentStatus(txid, clientIdentifier);
+    if (!isPaid) {
       setPollingMsg("Pagamento ainda não identificado. Aguarde alguns instantes.");
       setTimeout(() => setPollingMsg("Aguardando pagamento..."), 4000);
     }
@@ -392,7 +404,7 @@ export default function CheckoutPage() {
             {qrBase64 && (
               <div className="flex justify-center mb-6">
                 <div className="p-3 bg-white rounded-xl border-2 border-gray-200">
-                  {qrBase64.startsWith("data:") ? (
+                  {qrBase64.startsWith("data:") || qrBase64.startsWith("http") ? (
                     <img src={qrBase64} alt="QR Code PIX" className="w-40 h-40 sm:w-52 sm:h-52" />
                   ) : (
                     <img src={`data:image/png;base64,${qrBase64}`} alt="QR Code PIX" className="w-40 h-40 sm:w-52 sm:h-52" />
